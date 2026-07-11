@@ -93,13 +93,17 @@ def test_search_uses_normalized_query_cache_key_and_configured_limit():
 
 
 def test_search_http_429_cools_source_and_raises_rate_limited_error():
-    state = SourceRateState(clock=lambda: 100.0)
+    now = [100.0]
+    state = SourceRateState(clock=lambda: now[0])
     app = make_app(RecordingProvider(error=provider_http_error(429)), rate_state=state)
 
     with pytest.raises(RateLimitedError):
         app.search("kw", "晴天")
 
+    now[0] = 1899.999
     assert not state.is_available("kw")
+    now[0] = 1900.0
+    assert state.is_available("kw")
 
 
 def test_search_http_403_blocks_source_for_process():

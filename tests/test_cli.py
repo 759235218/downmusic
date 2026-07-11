@@ -97,6 +97,7 @@ def test_unavailable_provider_is_reported_and_n_moves_to_next(fake_app):
 
     assert fake_app.searched == ["kg"]
     assert any("来源 kw 暂不可用" in line for line in fake_app.output)
+    assert not any("来源 kw 未找到结果" in line for line in fake_app.output)
 
 
 def test_no_results_does_not_search_next_provider_automatically(fake_app):
@@ -118,12 +119,80 @@ def test_q_at_result_prompt_exits(fake_app):
     assert fake_app.searched == ["kw"]
 
 
+@pytest.mark.parametrize(
+    ("error", "expected_code", "message"),
+    [(EOFError(), 0, "输入已结束"), (KeyboardInterrupt(), 130, "操作已取消")],
+)
+def test_query_prompt_handles_terminal_signals_quietly(
+    fake_app, error, expected_code, message
+):
+    def interrupt(_prompt):
+        raise error
+
+    code = run_cli(fake_app, input_fn=interrupt, output_fn=fake_app.output.append)
+
+    assert code == expected_code
+    assert any(message in line for line in fake_app.output)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_code", "message"),
+    [(EOFError(), 0, "输入已结束"), (KeyboardInterrupt(), 130, "操作已取消")],
+)
+def test_result_prompt_handles_terminal_signals_quietly(
+    fake_app, error, expected_code, message
+):
+    calls = iter(["晴天"])
+
+    def interrupt(_prompt):
+        try:
+            return next(calls)
+        except StopIteration:
+            raise error
+
+    code = run_cli(fake_app, input_fn=interrupt, output_fn=fake_app.output.append)
+
+    assert code == expected_code
+    assert any(message in line for line in fake_app.output)
+
+
+@pytest.mark.parametrize("stage", ["search", "download"])
+def test_keyboard_interrupt_during_app_operation_uses_outer_terminal_boundary(
+    fake_app, stage
+):
+    def interrupt(*_args):
+        raise KeyboardInterrupt
+
+    if stage == "search":
+        fake_app.search = interrupt
+        inputs = ["晴天"]
+    else:
+        fake_app.download = interrupt
+        inputs = ["晴天", "1"]
+
+    code = run_with(fake_app, inputs)
+
+    assert code == 130
+    assert any("操作已取消" in line for line in fake_app.output)
+
+
+def test_empty_source_priority_returns_nonzero_with_chinese_error(fake_app):
+    fake_app.source_priority = ()
+
+    code = run_with(fake_app, [])
+
+    assert code != 0
+    assert any("未配置" in line and "来源" in line for line in fake_app.output)
+
+
 def test_search_error_is_printed_in_readable_chinese(fake_app):
     fake_app.search_error = ProviderError("network broke")
 
     run_with(fake_app, ["晴天", "q"])
 
     assert any("搜索失败" in line and "network broke" in line for line in fake_app.output)
+    assert not any("未找到结果" in line for line in fake_app.output)
+    assert any("编号 / n / s / q" in line for line in fake_app.output)
 
 
 def test_results_show_index_metadata_and_exact_controls(fake_app):
@@ -143,7 +212,7 @@ def test_download_error_is_printed_and_returns_to_query(fake_app):
     assert any("下载失败" in line and "cannot download" in line for line in fake_app.output)
 
 
-def test_main_assembles_one_shared_http_client_and_rate_state(monkeypatch):
+def patch_entrypoint(monkeypatch, run_cli_result):
     import downmusic.__main__ as entrypoint
 
     records = {}
@@ -162,6 +231,7 @@ def test_main_assembles_one_shared_http_client_and_rate_state(monkeypatch):
             return client
 
         def __exit__(self, *_args):
+            records.setdefault("client_exits", []).append(_args)
             return None
 
     monkeypatch.setattr(entrypoint.httpx, "Client", ClientContext)
@@ -191,7 +261,14 @@ def test_main_assembles_one_shared_http_client_and_rate_state(monkeypatch):
         "MusicApplication",
         lambda **kwargs: records.setdefault("app_kwargs", kwargs),
     )
-    monkeypatch.setattr(entrypoint, "run_cli", lambda app: 17)
+    monkeypatch.setattr(entrypoint, "run_cli", run_cli_result)
+    return entrypoint, records, client, state, config
+
+
+def test_main_assembles_one_shared_http_client_and_rate_state(monkeypatch):
+    entrypoint, records, client, state, config = patch_entrypoint(
+        monkeypatch, lambda _app: 17
+    )
 
     assert entrypoint.main() == 17
     assert records["client_kwargs"] == {"follow_redirects": True}
@@ -199,3 +276,22 @@ def test_main_assembles_one_shared_http_client_and_rate_state(monkeypatch):
     assert records["resolver"] == (client, config, state)
     assert records["downloader"] == (Path("downloads"), client)
     assert records["app_kwargs"]["rate_state"] is state
+    assert records["client_exits"] == [(None, None, None)]
+
+
+def test_main_closes_shared_http_client_when_cli_raises(monkeypatch):
+    def fail(_app):
+        raise RuntimeError("cli failed")
+
+    entrypoint, records, _client, _state, _config = patch_entrypoint(
+        monkeypatch, fail
+    )
+
+    with pytest.raises(RuntimeError, match="cli failed"):
+        entrypoint.main()
+
+    assert len(records["client_exits"]) == 1
+    exception_type, exception, traceback = records["client_exits"][0]
+    assert exception_type is RuntimeError
+    assert str(exception) == "cli failed"
+    assert traceback is not None
