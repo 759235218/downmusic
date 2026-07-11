@@ -48,6 +48,11 @@ def test_config_rejects_non_positive_limits_and_timeouts(field, value):
         AppConfig(**values)
 
 
+def test_config_rejects_request_interval_below_three_seconds():
+    with pytest.raises(ConfigError, match="at least 3"):
+        AppConfig(request_interval_seconds=2.9)
+
+
 def test_config_rejects_unknown_provider():
     with pytest.raises(ConfigError):
         AppConfig(source_priority=("kw", "unknown"))
@@ -73,3 +78,16 @@ def test_invalid_file_value_type_raises_config_error(tmp_path):
 
     with pytest.raises(ConfigError, match="invalid configuration"):
         load_config(path, env={})
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"source_priority": 42},
+        {"download_dir": 42},
+        {"preferred_quality": []},
+    ],
+)
+def test_direct_config_construction_wraps_invalid_types(values):
+    with pytest.raises(ConfigError):
+        AppConfig(**values)

@@ -26,42 +26,55 @@ class AppConfig:
     request_key: str = "share-v3"
 
     def __post_init__(self) -> None:
-        source_priority = tuple(self.source_priority)
-        object.__setattr__(self, "source_priority", source_priority)
-        object.__setattr__(self, "download_dir", Path(self.download_dir))
+        try:
+            source_priority = tuple(self.source_priority)
+            object.__setattr__(self, "source_priority", source_priority)
+            object.__setattr__(self, "download_dir", Path(self.download_dir))
 
-        if not source_priority:
-            raise ConfigError("source_priority must not be empty")
-        unknown_sources = set(source_priority) - SUPPORTED_SOURCES
-        if unknown_sources:
-            names = ", ".join(sorted(unknown_sources))
-            raise ConfigError(f"unsupported source provider(s): {names}")
-        if len(source_priority) != len(set(source_priority)):
-            raise ConfigError("source_priority must not contain duplicates")
+            if not source_priority:
+                raise ConfigError("source_priority must not be empty")
+            unknown_sources = set(source_priority) - SUPPORTED_SOURCES
+            if unknown_sources:
+                names = ", ".join(sorted(unknown_sources))
+                raise ConfigError(f"unsupported source provider(s): {names}")
+            if len(source_priority) != len(set(source_priority)):
+                raise ConfigError("source_priority must not contain duplicates")
 
-        if not isinstance(self.search_limit, int) or isinstance(self.search_limit, bool):
-            raise ConfigError("search_limit must be a positive integer")
-        if self.search_limit <= 0:
-            raise ConfigError("search_limit must be positive")
+            if not isinstance(self.search_limit, int) or isinstance(self.search_limit, bool):
+                raise ConfigError("search_limit must be a positive integer")
+            if self.search_limit <= 0:
+                raise ConfigError("search_limit must be positive")
 
-        for name in (
-            "request_interval_seconds",
-            "request_timeout_seconds",
-            "search_cache_minutes",
-        ):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
-                raise ConfigError(f"{name} must be a positive number")
+            request_interval = self.request_interval_seconds
+            if (
+                isinstance(request_interval, bool)
+                or not isinstance(request_interval, (int, float))
+                or request_interval < 3
+            ):
+                raise ConfigError("request_interval_seconds must be at least 3")
 
-        for name in ("preferred_quality", "fallback_quality"):
-            value = getattr(self, name)
-            if value not in SUPPORTED_QUALITIES:
-                raise ConfigError(f"unsupported {name}: {value!r}")
-        if self.preferred_quality == self.fallback_quality:
-            raise ConfigError("preferred_quality and fallback_quality must be distinct")
+            for name in ("request_timeout_seconds", "search_cache_minutes"):
+                value = getattr(self, name)
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or value <= 0
+                ):
+                    raise ConfigError(f"{name} must be a positive number")
 
-        if not isinstance(self.request_key, str) or not self.request_key.strip():
-            raise ConfigError("request_key must not be empty")
+            for name in ("preferred_quality", "fallback_quality"):
+                value = getattr(self, name)
+                if value not in SUPPORTED_QUALITIES:
+                    raise ConfigError(f"unsupported {name}: {value!r}")
+            if self.preferred_quality == self.fallback_quality:
+                raise ConfigError("preferred_quality and fallback_quality must be distinct")
+
+            if not isinstance(self.request_key, str) or not self.request_key.strip():
+                raise ConfigError("request_key must not be empty")
+        except ConfigError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(f"invalid configuration: {exc}") from exc
 
 
 def load_config(
