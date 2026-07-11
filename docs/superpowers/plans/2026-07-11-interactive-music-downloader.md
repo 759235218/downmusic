@@ -190,7 +190,7 @@ git commit -m "feat: add music search providers"
 
 **Interfaces:**
 - Consumes: `Song`, `ResolvedMedia`, `AppConfig`, and `SourceRateState`.
-- Produces: `HuibqResolver.resolve(song: Song) -> ResolvedMedia`.
+- Produces: `HuibqResolver.resolve(song: Song, qualities: tuple[str, ...] | None = None) -> ResolvedMedia`.
 
 - [ ] **Step 1: Write failing resolver tests**
 
@@ -227,7 +227,7 @@ Expected: import fails because `HuibqResolver` does not exist.
 
 - [ ] **Step 3: Implement strict resolver response handling**
 
-Build the URL from `base_url`, quoted source, quoted ID, and quality. Send `X-Request-Key` plus `downmusic/0.1`. Accept only `http` and `https` URLs. Map HTTP/JSON rate and block signals to typed exceptions and update `SourceRateState`. Ordinary code `2` or missing media triggers quality fallback; codes `1`, `4`, `5`, and malformed responses do not masquerade as success. Enforce configured minimum spacing through an injected sleeper and monotonic clock.
+Build the URL from `base_url`, quoted source, quoted ID, and quality. Send `X-Request-Key` plus `downmusic/0.1`. Accept only `http` and `https` URLs. Map HTTP/JSON rate and block signals to typed exceptions and update `SourceRateState`. Ordinary code `2` or missing media triggers quality fallback; codes `1`, `4`, `5`, and malformed responses do not masquerade as success. When `qualities` is omitted, use the configured preferred and fallback sequence; an explicit tuple lets the application retry only `128k` after media validation fails. Enforce configured minimum spacing through an injected sleeper and monotonic clock.
 
 - [ ] **Step 4: Run resolver tests and verify GREEN**
 
@@ -311,15 +311,17 @@ git commit -m "feat: add validated resumable downloads"
 ### Task 5: Interactive CLI, Documentation, And Live Smoke Check
 
 **Files:**
+- Create: `downmusic/app.py`
 - Create: `downmusic/cli.py`
 - Create: `downmusic/__main__.py`
 - Create: `README.md`
 - Create: `.gitignore`
+- Test: `tests/test_app.py`
 - Test: `tests/test_cli.py`
 
 **Interfaces:**
 - Consumes: all components from Tasks 1-4.
-- Produces: `run_cli(app, *, input_fn=input, output_fn=print) -> int` and `python -m downmusic`.
+- Produces: `MusicApplication`, `run_cli(app, *, input_fn=input, output_fn=print) -> int`, and `python -m downmusic`.
 
 - [ ] **Step 1: Write failing CLI state-machine tests**
 
@@ -343,6 +345,8 @@ def test_s_returns_to_query_prompt(fake_app):
 
 Add tests for invalid numbers, empty queries, unavailable providers, no results, `q` at either prompt, readable Chinese errors, and successful output paths.
 
+Add application orchestration tests that prove search HTTP `429` cools a source, search HTTP `403` blocks it for the process, and invalid `320k` media triggers exactly one resolver call restricted to `("128k",)` before succeeding. Rate-limited and blocked resolver errors must never trigger media fallback.
+
 - [ ] **Step 2: Run CLI tests and verify RED**
 
 Run: `python -m pytest tests/test_cli.py -v`
@@ -350,6 +354,8 @@ Run: `python -m pytest tests/test_cli.py -v`
 Expected: import fails because the CLI does not exist.
 
 - [ ] **Step 3: Implement the CLI and documentation**
+
+`MusicApplication` owns provider lookup, normalized-query caching, shared source rate state, resolver calls, and downloader calls. It translates provider HTTP `429/403` into cooldown/block state. When downloading, it lets the resolver perform normal `320k -> 128k` URL fallback; if the returned `320k` media fails downloader validation, it resolves exactly `("128k",)` and retries once. It never retries blocked or rate-limited failures.
 
 The CLI constructs one `httpx.Client(follow_redirects=True)` and all dependencies, uses the configured provider order, checks `SourceRateState` before searching, caches normalized search queries, and never searches the next source automatically. It prints indexed results and the exact controls `编号 / n / s / q`. README commands must include virtual-environment creation, `pip install -e .`, copying `config.example.toml` to `config.toml`, running `python -m downmusic`, and setting `HUIBQ_REQUEST_KEY`.
 

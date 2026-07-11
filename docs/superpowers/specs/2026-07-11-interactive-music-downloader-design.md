@@ -36,6 +36,7 @@ The package has focused modules with explicit interfaces:
 - `downmusic/cli.py`: interactive state machine and terminal output.
 - `downmusic/config.py`: TOML and environment configuration.
 - `downmusic/models.py`: immutable song, resolved-media, and download result models.
+- `downmusic/app.py`: search, source-state, resolution, and download orchestration.
 - `downmusic/providers/`: provider protocol, registry, HTTP client, and one adapter for each supported provider.
 - `downmusic/resolver.py`: Huibq URL resolution and quality fallback.
 - `downmusic/downloader.py`: validated streaming download, resume, and atomic finalization.
@@ -85,6 +86,8 @@ GET https://lxmusicapi.onrender.com/url/{source}/{song_id}/{quality}
 It sends a configurable `X-Request-Key`, defaulting to the currently published `share-v3`, and a stable application user agent. It first requests `320k`; when resolution or media validation fails for an ordinary availability reason, it tries `128k`.
 
 It does not retry blocked or rate-limited requests. Resolver responses must contain a usable HTTP or HTTPS URL. A `code` value alone is insufficient because the public endpoint can return internally inconsistent messages.
+
+The application layer coordinates the resolver and downloader. If a `320k` URL resolves but fails media validation, the application requests `128k` once and downloads that URL; blocked and rate-limited errors never trigger this fallback.
 
 ## Downloader
 
