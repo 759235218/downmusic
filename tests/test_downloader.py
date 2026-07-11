@@ -507,6 +507,102 @@ def test_resume_rejects_disguised_error_page_without_changing_partial(
     assert part.read_bytes() == partial
 
 
+@pytest.mark.parametrize("payload", [b"{\xff", b"[\x00", b"<\x01"])
+def test_resume_accepts_binary_continuation_with_json_or_markup_leading_byte(
+    tmp_path, payload
+):
+    partial = b"ID3partial"
+    part = identity_part_path(tmp_path, SONG, "mp3")
+    part.write_bytes(partial)
+    end = len(partial) + len(payload) - 1
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Type": "audio/mpeg",
+                "Content-Range": f"bytes {len(partial)}-{end}/{end + 1}",
+            },
+            stream=ChunkStream([payload]),
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    result = Downloader(tmp_path, client=client).download(SONG, MEDIA)
+
+    assert result.path.read_bytes() == partial + payload
+
+
+def test_resume_rejects_json_with_utf8_bom_split_across_chunks(tmp_path):
+    partial = b"ID3partial"
+    chunks = [b"\xef", b"\xbb", b"\xbf", b"  ", b'{"error":', b'"expired"}']
+    payload = b"".join(chunks)
+    part = identity_part_path(tmp_path, SONG, "mp3")
+    part.write_bytes(partial)
+    end = len(partial) + len(payload) - 1
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Type": "audio/mpeg",
+                "Content-Range": f"bytes {len(partial)}-{end}/{end + 1}",
+            },
+            stream=ChunkStream(chunks),
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+
+    with pytest.raises(InvalidMediaError):
+        Downloader(tmp_path, client=client).download(SONG, MEDIA)
+
+    assert part.read_bytes() == partial
+
+
+def test_resume_stops_sniffing_at_4096_bytes_and_writes_buffered_bytes_in_order(
+    tmp_path, monkeypatch
+):
+    partial = b"ID3partial"
+    buffered_whitespace = b" " * 4096
+    trailing_whitespace = b" " * 904
+    whitespace = buffered_whitespace + trailing_whitespace
+    tail = b"{\xfftail"
+    part = identity_part_path(tmp_path, SONG, "mp3")
+    part.write_bytes(partial)
+    opened_for_append = [False]
+    real_open = Path.open
+
+    def tracking_open(path: Path, mode: str = "r", *args, **kwargs):
+        if path == part and mode == "ab":
+            opened_for_append[0] = True
+        return real_open(path, mode, *args, **kwargs)
+
+    class ObservedStream(httpx.SyncByteStream):
+        def __iter__(self) -> Iterator[bytes]:
+            yield buffered_whitespace
+            assert opened_for_append[0], "sniffing read beyond the 4096-byte limit"
+            yield trailing_whitespace
+            yield tail
+
+    monkeypatch.setattr(Path, "open", tracking_open)
+    response_size = len(whitespace) + len(tail)
+    end = len(partial) + response_size - 1
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Type": "audio/mpeg",
+                "Content-Range": f"bytes {len(partial)}-{end}/{end + 1}",
+            },
+            stream=ObservedStream(),
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    result = Downloader(tmp_path, client=client).download(SONG, MEDIA)
+
+    assert result.path.read_bytes() == partial + whitespace + tail
+
+
 def test_symlink_partial_is_rejected_without_requesting_media(tmp_path):
     outside = tmp_path.parent / f"{tmp_path.name}-outside.part"
     outside.write_bytes(b"ID3outside")

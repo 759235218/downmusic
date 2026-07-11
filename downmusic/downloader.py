@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from collections.abc import Iterator
@@ -16,6 +17,9 @@ from .models import DownloadResult, ResolvedMedia, Song
 
 _MAX_FILENAME_LENGTH = 180
 _SIGNATURE_LENGTH = 12
+_CONTINUATION_SNIFF_LIMIT = 4096
+_ASCII_WHITESPACE = b" \t\r\n\f\v"
+_UTF8_BOM = b"\xef\xbb\xbf"
 _INVALID_FILENAME_CHARACTERS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED_WINDOWS_NAMES = re.compile(
     r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", re.IGNORECASE
@@ -128,13 +132,15 @@ class Downloader:
                     else b""
                 )
                 chunks = response.iter_bytes()
-                signature, buffered_chunks = self._validate_signature(
-                    existing_header, chunks
-                )
                 if append:
-                    buffered_chunks = self._validate_continuation(
-                        chunks, buffered_chunks
-                    )
+                    signature = detect_audio_type(existing_header)
+                    if signature is None:
+                        raise InvalidMediaError(
+                            "Partial file does not contain recognized audio"
+                        )
+                    buffered_chunks, chunks = self._validate_continuation(chunks)
+                else:
+                    signature, buffered_chunks = self._validate_signature(b"", chunks)
                 extension = content_extension or url_extension or signature
                 destination = self._select_destination(root, song, extension)
                 part = (
@@ -265,27 +271,82 @@ class Downloader:
 
     @staticmethod
     def _validate_continuation(
-        chunks: Iterator[bytes], buffered: list[bytes]
-    ) -> list[bytes]:
-        sample = b"".join(buffered)
-        normalized = sample.lstrip()
-        if normalized.startswith(b"\xef\xbb\xbf"):
-            normalized = normalized[3:].lstrip()
-        while not normalized:
+        chunks: Iterator[bytes],
+    ) -> tuple[list[bytes], Iterator[bytes]]:
+        buffered: list[bytes] = []
+        sample = bytearray()
+        received_bytes = False
+
+        def add_to_sample(chunk: bytes) -> None:
+            nonlocal received_bytes
+            if not chunk:
+                return
+            received_bytes = True
+            remaining = _CONTINUATION_SNIFF_LIMIT - len(sample)
+            if remaining > 0:
+                sample.extend(chunk[:remaining])
+
+        while True:
+            verdict = Downloader._classify_continuation(bytes(sample))
+            if verdict == "reject":
+                raise InvalidMediaError(
+                    "Partial response contained a text error page"
+                )
+            if verdict == "allow" or len(sample) >= _CONTINUATION_SNIFF_LIMIT:
+                return buffered, chunks
             try:
                 chunk = next(chunks)
             except StopIteration:
-                raise InvalidMediaError("Media response was empty") from None
+                if not received_bytes:
+                    raise InvalidMediaError("Media response was empty") from None
+                return buffered, chunks
             if not chunk:
                 continue
-            buffered.append(chunk)
-            sample += chunk
-            normalized = sample.lstrip()
-            if normalized.startswith(b"\xef\xbb\xbf"):
-                normalized = normalized[3:].lstrip()
-        if normalized[:1] in {b"{", b"[", b"<"}:
-            raise InvalidMediaError("Partial response contained a text error page")
-        return buffered
+            remaining = _CONTINUATION_SNIFF_LIMIT - len(sample)
+            buffered.append(chunk[:remaining])
+            add_to_sample(chunk[:remaining])
+            if len(chunk) > remaining:
+                chunks = chain((chunk[remaining:],), chunks)
+
+    @staticmethod
+    def _classify_continuation(sample: bytes) -> str:
+        normalized = sample.lstrip(_ASCII_WHITESPACE)
+        if not normalized:
+            return "need_more"
+        if len(normalized) < len(_UTF8_BOM) and _UTF8_BOM.startswith(normalized):
+            return "need_more"
+        if normalized.startswith(_UTF8_BOM):
+            normalized = normalized[len(_UTF8_BOM) :].lstrip(_ASCII_WHITESPACE)
+            if not normalized:
+                return "need_more"
+
+        if normalized.startswith(b"<"):
+            lowered = normalized.lower()
+            markers = (
+                (b"<!doctype html", _ASCII_WHITESPACE + b">"),
+                (b"<html", _ASCII_WHITESPACE + b">"),
+                (b"<?xml", _ASCII_WHITESPACE + b"?"),
+            )
+            for marker, boundaries in markers:
+                if marker.startswith(lowered):
+                    return "need_more"
+                if lowered.startswith(marker):
+                    if len(lowered) == len(marker):
+                        return "need_more"
+                    return "reject" if lowered[len(marker)] in boundaries else "allow"
+            return "allow"
+
+        if normalized[:1] not in {b"{", b"["}:
+            return "allow"
+        try:
+            decoded = normalized.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            return "need_more" if exc.reason == "unexpected end of data" else "allow"
+        try:
+            value = json.loads(decoded)
+        except (json.JSONDecodeError, RecursionError):
+            return "need_more"
+        return "reject" if isinstance(value, (dict, list)) else "allow"
 
     @staticmethod
     def _write_stream(
