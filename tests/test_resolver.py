@@ -167,6 +167,41 @@ def test_resolver_blocks_source_on_http_403_without_fallback():
     assert not resolver.rate_state.is_available("kw")
 
 
+def test_http_403_blocks_even_when_body_claims_rate_limit():
+    now = [100.0]
+    state = SourceRateState(clock=lambda: now[0])
+    resolver, _ = resolver_with(
+        {"320k": httpx.Response(403, json={"code": 5, "msg": "rate limit"})},
+        rate_state=state,
+        clock=lambda: now[0],
+    )
+
+    with pytest.raises(BlockedSourceError) as exc_info:
+        resolver.resolve(SONG)
+
+    assert type(exc_info.value) is BlockedSourceError
+    now[0] += 1800
+    assert not state.is_available("kw")
+
+
+def test_http_429_cools_even_when_body_claims_block():
+    now = [100.0]
+    state = SourceRateState(clock=lambda: now[0])
+    resolver, _ = resolver_with(
+        {"320k": httpx.Response(429, json={"code": 1, "msg": "block ip"})},
+        rate_state=state,
+        clock=lambda: now[0],
+    )
+
+    with pytest.raises(RateLimitedError) as exc_info:
+        resolver.resolve(SONG)
+
+    assert type(exc_info.value) is RateLimitedError
+    assert not state.is_available("kw")
+    now[0] += 1800
+    assert state.is_available("kw")
+
+
 @pytest.mark.parametrize(
     ("code", "message", "expected"),
     [
@@ -286,6 +321,8 @@ def test_block_message_disables_source_for_process_lifetime():
         {"code": 0, "url": "https://user@"},
         {"code": 0, "url": "https://:80/path"},
         {"code": 0, "url": "https://host:bad/path"},
+        {"code": 0, "url": "https://host:0/path"},
+        {"code": 0, "url": "https://host:99999/path"},
     ],
 )
 def test_resolver_rejects_malformed_body_or_media_url_without_fallback(response):
@@ -368,6 +405,34 @@ def test_resolver_does_not_sleep_when_request_spacing_has_elapsed():
     resolver.resolve(SONG)
 
     assert sleeps == []
+
+
+def test_resolvers_sharing_rate_state_share_request_spacing():
+    now = [100.0]
+    sleeps: list[float] = []
+    state = SourceRateState(clock=lambda: now[0])
+
+    def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    first, _ = resolver_with(
+        {"320k": {"code": 0, "url": "https://cdn.test/first.mp3"}},
+        rate_state=state,
+        clock=lambda: now[0],
+        sleeper=sleep,
+    )
+    second, _ = resolver_with(
+        {"320k": {"code": 0, "url": "https://cdn.test/second.mp3"}},
+        rate_state=state,
+        clock=lambda: now[0],
+        sleeper=sleep,
+    )
+
+    first.resolve(SONG)
+    second.resolve(SONG)
+
+    assert sleeps == [3.0]
 
 
 def test_resolver_wraps_transport_errors():

@@ -38,7 +38,6 @@ class HuibqResolver:
         self.base_url = base_url.rstrip("/")
         self._sleeper = sleeper
         self._clock = clock
-        self._last_request_at: float | None = None
 
     def resolve(
         self,
@@ -107,15 +106,11 @@ class HuibqResolver:
         return payload
 
     def _wait_for_request_slot(self) -> None:
-        now = self._clock()
-        if self._last_request_at is not None:
-            remaining = (
-                self.config.request_interval_seconds - (now - self._last_request_at)
-            )
-            if remaining > 0:
-                self._sleeper(remaining)
-                now = self._clock()
-        self._last_request_at = now
+        self.rate_state.wait_for_request_slot(
+            self.config.request_interval_seconds,
+            sleeper=self._sleeper,
+            clock=self._clock,
+        )
 
     def _parse_payload(
         self,
@@ -178,7 +173,12 @@ class HuibqResolver:
             parsed = httpx.URL(value)
         except (httpx.InvalidURL, ValueError):
             return False
-        return parsed.scheme.lower() in {"http", "https"} and bool(parsed.host)
+        valid_port = parsed.port is None or 1 <= parsed.port <= 65535
+        return (
+            parsed.scheme.lower() in {"http", "https"}
+            and bool(parsed.host)
+            and valid_port
+        )
 
     @staticmethod
     def _message_for_code(code: int, message: object) -> str:

@@ -9,6 +9,25 @@ class SourceRateState:
         self._clock = clock
         self._cooldown_deadlines: dict[str, float] = {}
         self._blocked: set[str] = set()
+        self._last_request_at: float | None = None
+
+    def wait_for_request_slot(
+        self,
+        interval_seconds: float,
+        sleeper: Callable[[float], None],
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        if interval_seconds <= 0:
+            raise ValueError("request interval seconds must be positive")
+
+        request_clock = self._clock if clock is None else clock
+        now = request_clock()
+        if self._last_request_at is not None:
+            remaining = interval_seconds - (now - self._last_request_at)
+            if remaining > 0:
+                sleeper(remaining)
+                now = request_clock()
+        self._last_request_at = now
 
     def cool_down(self, source: str, seconds: float = 1800) -> None:
         if seconds <= 0:
