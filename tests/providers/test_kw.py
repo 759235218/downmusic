@@ -15,12 +15,20 @@ def test_kw_uses_numeric_musicrid_and_decodes_entities():
         assert request.method == "GET"
         assert request.url.copy_with(query=None) == httpx.URL("https://search.kuwo.cn/r.s")
         assert dict(request.url.params) == {
+            "client": "kt",
             "all": "晴天",
             "pn": "0",
             "rn": "10",
+            "uid": "2574109560",
+            "ver": "kwplayer_ar_8.5.4.2",
+            "vipver": "1",
             "ft": "music",
-            "rformat": "json",
+            "cluster": "0",
+            "strategy": "2012",
             "encoding": "utf8",
+            "rformat": "json",
+            "vermerge": "1",
+            "mobi": "1",
         }
         assert request.headers["referer"] == "https://www.kuwo.cn/"
         return httpx.Response(
