@@ -69,6 +69,8 @@ def text(value: Any) -> str:
 
 
 def song_id(value: Any) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
     normalized = text(value)
     return normalized or None
 

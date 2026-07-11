@@ -16,10 +16,12 @@ def test_mg_uses_copyright_id_and_decodes_entities():
         assert request.url.copy_with(query=None) == httpx.URL(
             "https://m.music.migu.cn/migu/remoting/scr_search_tag"
         )
-        assert request.url.params["keyword"] == "晴天"
-        assert request.url.params["pgc"] == "1"
-        assert request.url.params["rows"] == "10"
-        assert request.url.params["type"] == "2"
+        assert dict(request.url.params) == {
+            "keyword": "晴天",
+            "pgc": "1",
+            "rows": "10",
+            "type": "2",
+        }
         assert request.headers["referer"] == "https://music.migu.cn/"
         return httpx.Response(
             200,

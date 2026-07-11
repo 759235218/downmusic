@@ -14,10 +14,14 @@ def test_kw_uses_numeric_musicrid_and_decodes_entities():
     def handler(request):
         assert request.method == "GET"
         assert request.url.copy_with(query=None) == httpx.URL("https://search.kuwo.cn/r.s")
-        assert request.url.params["all"] == "晴天"
-        assert request.url.params["pn"] == "0"
-        assert request.url.params["rn"] == "10"
-        assert request.url.params["rformat"] == "json"
+        assert dict(request.url.params) == {
+            "all": "晴天",
+            "pn": "0",
+            "rn": "10",
+            "ft": "music",
+            "rformat": "json",
+            "encoding": "utf8",
+        }
         assert request.headers["referer"] == "https://www.kuwo.cn/"
         return httpx.Response(
             200,
@@ -60,6 +64,20 @@ def test_kw_skips_missing_ids_and_malformed_items_but_keeps_valid_siblings():
     assert KuwoProvider(client).search("有效", 10) == [Song("kw", "7", "有效", "歌手", "专辑")]
 
 
+def test_kw_skips_boolean_and_structured_ids():
+    response = {
+        "abslist": [
+            {"MUSICRID": True, "SONGNAME": "布尔"},
+            {"MUSICRID": [], "SONGNAME": "数组"},
+            {"MUSICRID": {"id": "broken"}, "SONGNAME": "对象"},
+            {"MUSICRID": "MUSIC_7", "SONGNAME": "有效", "ARTIST": "歌手", "ALBUM": "专辑"},
+        ]
+    }
+    client = client_for(lambda request: httpx.Response(200, json=response))
+
+    assert KuwoProvider(client).search("有效", 10) == [Song("kw", "7", "有效", "歌手", "专辑")]
+
+
 def test_kw_accepts_empty_result_list():
     client = client_for(lambda request: httpx.Response(200, json={"abslist": []}))
     assert KuwoProvider(client).search("不存在", 10) == []
@@ -67,5 +85,17 @@ def test_kw_accepts_empty_result_list():
 
 def test_kw_rejects_malformed_top_level_json():
     client = client_for(lambda request: httpx.Response(200, text="not-json"))
+    with pytest.raises(ProviderResponseError):
+        KuwoProvider(client).search("晴天", 10)
+
+
+def test_kw_rejects_valid_json_with_missing_response_path():
+    client = client_for(lambda request: httpx.Response(200, json={}))
+    with pytest.raises(ProviderResponseError):
+        KuwoProvider(client).search("晴天", 10)
+
+
+def test_kw_rejects_valid_json_with_non_list_response_path():
+    client = client_for(lambda request: httpx.Response(200, json={"abslist": {}}))
     with pytest.raises(ProviderResponseError):
         KuwoProvider(client).search("晴天", 10)

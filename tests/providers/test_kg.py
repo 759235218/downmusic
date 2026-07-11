@@ -13,10 +13,20 @@ def client_for(handler):
 def test_kg_uses_file_hash_and_decodes_entities():
     def handler(request):
         assert request.method == "GET"
-        assert request.url.copy_with(query=None) == httpx.URL("https://songsearch.kugou.com/song_search_v2")
-        assert request.url.params["keyword"] == "晴天"
-        assert request.url.params["page"] == "1"
-        assert request.url.params["pagesize"] == "10"
+        assert request.url.copy_with(query=None) == httpx.URL(
+            "https://songsearch.kugou.com/song_search_v2"
+        )
+        assert dict(request.url.params) == {
+            "keyword": "晴天",
+            "page": "1",
+            "pagesize": "10",
+            "userid": "-1",
+            "clientver": "",
+            "platform": "WebFilter",
+            "filter": "2",
+            "iscorrection": "1",
+            "privilege_filter": "0",
+        }
         assert request.headers["referer"] == "https://www.kugou.com/"
         return httpx.Response(
             200,

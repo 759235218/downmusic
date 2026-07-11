@@ -17,6 +17,7 @@ def test_tx_uses_songmid_and_joins_multiple_artists():
         assert request.method == "POST"
         assert request.url == httpx.URL("https://u.y.qq.com/cgi-bin/musicu.fcg")
         body = json.loads(request.content)
+        assert body["comm"] == {"ct": "24", "cv": "0"}
         assert body["req_1"]["module"] == "music.search.SearchCgiService"
         assert body["req_1"]["method"] == "DoSearchForQQMusicDesktop"
         assert body["req_1"]["param"] == {
