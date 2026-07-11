@@ -1,0 +1,201 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from downmusic.cli import run_cli
+from downmusic.errors import ProviderError
+from downmusic.models import DownloadResult, Song
+
+
+class FakeApp:
+    def __init__(self):
+        self.source_priority = ("kw", "kg")
+        self.providers = {
+            "kw": [Song("kw", "1", "晴天", "周杰伦", "叶惠美")],
+            "kg": [Song("kg", "2", "晴天", "周杰伦", "叶惠美")],
+        }
+        self.output = []
+        self.queries = []
+        self.searched = []
+        self.downloaded = []
+        self.unavailable = set()
+        self.search_error = None
+        self.download_error = None
+
+    def is_source_available(self, source):
+        return source not in self.unavailable
+
+    def search(self, source, query):
+        self.searched.append(source)
+        self.queries.append(query)
+        if self.search_error is not None:
+            raise self.search_error
+        return self.providers[source]
+
+    def download(self, song):
+        self.downloaded.append(song)
+        if self.download_error is not None:
+            raise self.download_error
+        return DownloadResult(Path("downloads") / f"{song.title}.mp3", 2048)
+
+
+@pytest.fixture
+def fake_app():
+    return FakeApp()
+
+
+def run_with(fake_app, values):
+    inputs = iter(values)
+    return run_cli(
+        fake_app,
+        input_fn=lambda _prompt: next(inputs),
+        output_fn=fake_app.output.append,
+    )
+
+
+def test_number_selects_song_and_downloads_it_then_returns_to_query(fake_app):
+    code = run_with(fake_app, ["晴天 周杰伦", "1", "q"])
+
+    assert code == 0
+    assert fake_app.downloaded == [fake_app.providers["kw"][0]]
+    assert any("下载完成" in line for line in fake_app.output)
+
+
+def test_n_searches_next_configured_provider_only_after_command(fake_app):
+    run_with(fake_app, ["晴天", "n", "q"])
+
+    assert fake_app.searched == ["kw", "kg"]
+
+
+def test_s_returns_to_query_prompt(fake_app):
+    run_with(fake_app, ["晴天", "s", "稻香", "q"])
+
+    assert fake_app.queries == ["晴天", "稻香"]
+
+
+def test_invalid_number_keeps_current_results(fake_app):
+    run_with(fake_app, ["晴天", "0", "3", "abc", "q"])
+
+    errors = [line for line in fake_app.output if "请输入有效编号" in line]
+    assert len(errors) == 3
+    assert fake_app.searched == ["kw"]
+    assert fake_app.downloaded == []
+
+
+def test_empty_query_is_rejected_without_search(fake_app):
+    run_with(fake_app, ["   ", "q"])
+
+    assert fake_app.searched == []
+    assert any("歌名不能为空" in line for line in fake_app.output)
+
+
+def test_unavailable_provider_is_reported_and_n_moves_to_next(fake_app):
+    fake_app.unavailable.add("kw")
+
+    run_with(fake_app, ["晴天", "n", "q"])
+
+    assert fake_app.searched == ["kg"]
+    assert any("来源 kw 暂不可用" in line for line in fake_app.output)
+
+
+def test_no_results_does_not_search_next_provider_automatically(fake_app):
+    fake_app.providers["kw"] = []
+
+    run_with(fake_app, ["晴天", "q"])
+
+    assert fake_app.searched == ["kw"]
+    assert any("未找到结果" in line for line in fake_app.output)
+
+
+def test_q_at_query_prompt_exits_without_search(fake_app):
+    assert run_with(fake_app, ["q"]) == 0
+    assert fake_app.searched == []
+
+
+def test_q_at_result_prompt_exits(fake_app):
+    assert run_with(fake_app, ["晴天", "q"]) == 0
+    assert fake_app.searched == ["kw"]
+
+
+def test_search_error_is_printed_in_readable_chinese(fake_app):
+    fake_app.search_error = ProviderError("network broke")
+
+    run_with(fake_app, ["晴天", "q"])
+
+    assert any("搜索失败" in line and "network broke" in line for line in fake_app.output)
+
+
+def test_results_show_index_metadata_and_exact_controls(fake_app):
+    run_with(fake_app, ["晴天", "q"])
+
+    rendered = "\n".join(fake_app.output)
+    assert "1. 晴天 - 周杰伦（叶惠美）" in rendered
+    assert "编号 / n / s / q" in rendered
+
+
+def test_download_error_is_printed_and_returns_to_query(fake_app):
+    fake_app.download_error = ProviderError("cannot download")
+
+    code = run_with(fake_app, ["晴天", "1", "q"])
+
+    assert code == 0
+    assert any("下载失败" in line and "cannot download" in line for line in fake_app.output)
+
+
+def test_main_assembles_one_shared_http_client_and_rate_state(monkeypatch):
+    import downmusic.__main__ as entrypoint
+
+    records = {}
+    client = SimpleNamespace()
+    state = SimpleNamespace()
+    config = SimpleNamespace(
+        search_cache_minutes=10,
+        download_dir=Path("downloads"),
+    )
+
+    class ClientContext:
+        def __init__(self, **kwargs):
+            records["client_kwargs"] = kwargs
+
+        def __enter__(self):
+            return client
+
+        def __exit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(entrypoint.httpx, "Client", ClientContext)
+    monkeypatch.setattr(entrypoint, "load_config", lambda _path: config)
+    monkeypatch.setattr(entrypoint, "SourceRateState", lambda: state)
+    monkeypatch.setattr(
+        entrypoint,
+        "build_providers",
+        lambda actual_client: records.setdefault("provider_client", actual_client) or {},
+    )
+    monkeypatch.setattr(
+        entrypoint,
+        "HuibqResolver",
+        lambda actual_client, actual_config, actual_state: records.setdefault(
+            "resolver", (actual_client, actual_config, actual_state)
+        ),
+    )
+    monkeypatch.setattr(
+        entrypoint,
+        "Downloader",
+        lambda download_dir, *, client: records.setdefault(
+            "downloader", (download_dir, client)
+        ),
+    )
+    monkeypatch.setattr(
+        entrypoint,
+        "MusicApplication",
+        lambda **kwargs: records.setdefault("app_kwargs", kwargs),
+    )
+    monkeypatch.setattr(entrypoint, "run_cli", lambda app: 17)
+
+    assert entrypoint.main() == 17
+    assert records["client_kwargs"] == {"follow_redirects": True}
+    assert records["provider_client"] is client
+    assert records["resolver"] == (client, config, state)
+    assert records["downloader"] == (Path("downloads"), client)
+    assert records["app_kwargs"]["rate_state"] is state
