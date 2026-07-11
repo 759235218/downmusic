@@ -64,6 +64,17 @@ def test_mg_skips_missing_ids_and_malformed_items_but_keeps_valid_siblings():
     assert MiguProvider(client).search("有效", 10) == [Song("mg", "7", "有效", "歌手", "专辑")]
 
 
+def test_mg_truncates_results_when_upstream_ignores_limit():
+    def handler(request):
+        assert request.url.params["rows"] == "1"
+        return httpx.Response(
+            200,
+            json={"musics": [{"copyrightId": "1"}, {"copyrightId": "2"}]},
+        )
+
+    assert [song.song_id for song in MiguProvider(client_for(handler)).search("歌", 1)] == ["1"]
+
+
 def test_mg_accepts_empty_result_list():
     client = client_for(lambda request: httpx.Response(200, json={"musics": []}))
     assert MiguProvider(client).search("不存在", 10) == []

@@ -34,10 +34,17 @@ class ChunkStream(httpx.SyncByteStream):
             yield chunk
 
 
-def identity_part_path(tmp_path: Path, song: Song, extension: str) -> Path:
-    raw_identity = f"{song.source}\0{song.song_id}"
+def identity_part_path(
+    tmp_path: Path,
+    song: Song,
+    extension: str,
+    quality: str = "320k",
+) -> Path:
+    raw_identity = f"{song.source}\0{song.song_id}\0{quality}"
     digest = hashlib.sha256(raw_identity.encode("utf-8")).hexdigest()[:8]
-    identity = sanitize_filename(f"{song.source}-{song.song_id}", max_length=48)
+    identity = sanitize_filename(
+        f"{song.source}-{song.song_id}-{quality}", max_length=48
+    )
     stem = sanitize_filename(f"{song.artist} - {song.title}")
     suffix = f" [{identity}-{digest}].{extension}.part"
     stem = stem[: 180 - len(suffix)].rstrip(" .") or "_"
@@ -224,7 +231,7 @@ def test_downloader_finds_partial_file_named_from_actual_media_type(tmp_path, ur
     with pytest.raises(DownloadError):
         Downloader(tmp_path, client=first_client).download(SONG, media)
 
-    part = identity_part_path(tmp_path, SONG, "flac")
+    part = identity_part_path(tmp_path, SONG, "flac", "lossless")
     assert part.read_bytes() == partial
     requests: list[httpx.Request] = []
 
@@ -398,6 +405,46 @@ def test_same_title_different_song_identity_does_not_reuse_partial(tmp_path):
     assert "Range" not in requests[0].headers
     assert result.path.read_bytes() == b"ID3song-b"
     assert song_a_part.read_bytes() == b"ID3song-a"
+
+
+def test_same_song_different_quality_does_not_reuse_partial(tmp_path):
+    high_quality = ResolvedMedia("https://cdn.test/audio.mp3", "320k")
+    low_quality = ResolvedMedia("https://cdn.test/audio.mp3", "128k")
+
+    def interrupt(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "audio/mpeg"},
+            stream=ChunkStream([b"ID3high", httpx.ReadError("interrupted")]),
+        )
+
+    with pytest.raises(DownloadError):
+        Downloader(
+            tmp_path,
+            client=httpx.Client(transport=httpx.MockTransport(interrupt)),
+        ).download(SONG, high_quality)
+
+    high_quality_part = identity_part_path(tmp_path, SONG, "mp3", "320k")
+    assert high_quality_part.read_bytes() == b"ID3high"
+    requests: list[httpx.Request] = []
+
+    def complete_low(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "audio/mpeg"},
+            content=b"ID3low",
+        )
+
+    result = Downloader(
+        tmp_path,
+        client=httpx.Client(transport=httpx.MockTransport(complete_low)),
+    ).download(SONG, low_quality)
+
+    assert "Range" not in requests[0].headers
+    assert result.path.name == "Artist - Title.mp3"
+    assert result.path.read_bytes() == b"ID3low"
+    assert high_quality_part.read_bytes() == b"ID3high"
 
 
 def test_identity_partial_is_found_after_base_completed_file_is_removed(tmp_path):

@@ -167,6 +167,28 @@ def test_resolver_blocks_source_on_http_403_without_fallback():
     assert not resolver.rate_state.is_available("kw")
 
 
+def test_resolver_rejects_preblocked_source_before_http_request():
+    state = SourceRateState(clock=lambda: 100.0)
+    state.block("kw")
+    resolver, requests = resolver_with({}, rate_state=state)
+
+    with pytest.raises(BlockedSourceError):
+        resolver.resolve(SONG)
+
+    assert requests == []
+
+
+def test_resolver_rejects_cooling_source_before_http_request():
+    state = SourceRateState(clock=lambda: 100.0)
+    state.cool_down("kw")
+    resolver, requests = resolver_with({}, rate_state=state)
+
+    with pytest.raises(RateLimitedError):
+        resolver.resolve(SONG)
+
+    assert requests == []
+
+
 def test_http_403_blocks_even_when_body_claims_rate_limit():
     now = [100.0]
     state = SourceRateState(clock=lambda: now[0])

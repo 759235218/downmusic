@@ -22,12 +22,13 @@ class NeteaseProvider:
         self.client = client
 
     def search(self, query: str, limit: int) -> list[Song]:
+        requested_limit = clamp_limit(limit)
         payload = request_json(
             self.client,
             "POST",
             self.url,
             self.source,
-            data={"s": query, "type": 1, "limit": clamp_limit(limit), "offset": 0},
+            data={"s": query, "type": 1, "limit": requested_limit, "offset": 0},
             headers=public_headers("https://music.163.com/"),
         )
         songs = []
@@ -35,7 +36,7 @@ class NeteaseProvider:
             if not isinstance(item, dict):
                 continue
             identifier = song_id(item.get("id"))
-            if not identifier:
+            if not identifier or not identifier.isdecimal():
                 continue
             album = item.get("album")
             album_name = text(album.get("name")) if isinstance(album, dict) else text(album)
@@ -48,4 +49,4 @@ class NeteaseProvider:
                     album_name,
                 )
             )
-        return songs
+        return songs[:requested_limit]

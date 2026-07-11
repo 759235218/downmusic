@@ -22,7 +22,10 @@ def main() -> int:
         print(f"配置错误：{exc}")
         return 2
 
-    with httpx.Client(follow_redirects=True) as client:
+    with httpx.Client(
+        follow_redirects=True,
+        timeout=config.request_timeout_seconds,
+    ) as client:
         rate_state = SourceRateState()
         app = MusicApplication(
             config=config,

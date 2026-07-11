@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from downmusic.cli import run_cli
-from downmusic.errors import ProviderError
+from downmusic.errors import ConfigError, ProviderError
 from downmusic.models import DownloadResult, Song
 
 
@@ -221,6 +221,7 @@ def patch_entrypoint(monkeypatch, run_cli_result):
     config = SimpleNamespace(
         search_cache_minutes=10,
         download_dir=Path("downloads"),
+        request_timeout_seconds=6.5,
     )
 
     class ClientContext:
@@ -271,7 +272,10 @@ def test_main_assembles_one_shared_http_client_and_rate_state(monkeypatch):
     )
 
     assert entrypoint.main() == 17
-    assert records["client_kwargs"] == {"follow_redirects": True}
+    assert records["client_kwargs"] == {
+        "follow_redirects": True,
+        "timeout": 6.5,
+    }
     assert records["provider_client"] is client
     assert records["resolver"] == (client, config, state)
     assert records["downloader"] == (Path("downloads"), client)
@@ -295,3 +299,15 @@ def test_main_closes_shared_http_client_when_cli_raises(monkeypatch):
     assert exception_type is RuntimeError
     assert str(exception) == "cli failed"
     assert traceback is not None
+
+
+def test_main_prints_chinese_configuration_error(monkeypatch, capsys):
+    import downmusic.__main__ as entrypoint
+
+    def fail(_path):
+        raise ConfigError("bad value")
+
+    monkeypatch.setattr(entrypoint, "load_config", fail)
+
+    assert entrypoint.main() == 2
+    assert capsys.readouterr().out == "配置错误：bad value\n"

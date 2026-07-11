@@ -64,6 +64,10 @@ class HuibqResolver:
         )
 
     def _request(self, song: Song, quality: str) -> dict[str, Any]:
+        if self.rate_state.is_blocked(song.source):
+            raise BlockedSourceError(f"resolver blocked source {song.source}")
+        if self.rate_state.is_in_cooldown(song.source):
+            raise RateLimitedError(f"resolver rate-limited source {song.source}")
         self._wait_for_request_slot()
         url = "/".join(
             (

@@ -21,6 +21,7 @@ class KuwoProvider:
         self.client = client
 
     def search(self, query: str, limit: int) -> list[Song]:
+        requested_limit = clamp_limit(limit)
         payload = request_json(
             self.client,
             "GET",
@@ -30,7 +31,7 @@ class KuwoProvider:
                 "client": "kt",
                 "all": query,
                 "pn": 0,
-                "rn": clamp_limit(limit),
+                "rn": requested_limit,
                 "uid": 2574109560,
                 "ver": "kwplayer_ar_8.5.4.2",
                 "vipver": 1,
@@ -53,7 +54,7 @@ class KuwoProvider:
                 continue
             if identifier.upper().startswith("MUSIC_"):
                 identifier = identifier[6:]
-            if not identifier:
+            if not identifier.isdecimal():
                 continue
             songs.append(
                 Song(
@@ -64,4 +65,4 @@ class KuwoProvider:
                     text(item.get("ALBUM")),
                 )
             )
-        return songs
+        return songs[:requested_limit]

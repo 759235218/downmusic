@@ -75,6 +75,25 @@ def test_tx_skips_missing_ids_and_malformed_items_but_keeps_valid_siblings():
     assert QQProvider(client).search("有效", 10) == [Song("tx", "MID", "有效", "歌手", "专辑")]
 
 
+def test_tx_truncates_results_when_upstream_ignores_limit():
+    def handler(request):
+        assert json.loads(request.content)["req_1"]["param"]["num_per_page"] == 1
+        return httpx.Response(
+            200,
+            json={
+                "req_1": {
+                    "data": {
+                        "body": {
+                            "song": {"list": [{"mid": "ONE"}, {"mid": "TWO"}]}
+                        }
+                    }
+                }
+            },
+        )
+
+    assert [song.song_id for song in QQProvider(client_for(handler)).search("歌", 1)] == ["ONE"]
+
+
 def test_tx_accepts_empty_result_list():
     response = {"req_1": {"data": {"body": {"song": {"list": []}}}}}
     client = client_for(lambda request: httpx.Response(200, json=response))

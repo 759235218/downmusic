@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+from collections.abc import Callable, Iterable
 from html import unescape
 from typing import Any, Protocol, runtime_checkable
 
@@ -33,13 +35,36 @@ def request_json(
     method: str,
     url: str,
     source: str,
+    *,
+    sleeper: Callable[[float], None] = time.sleep,
+    retry_delays: Iterable[float] = (1.0, 2.0),
     **kwargs: Any,
 ) -> dict[str, Any]:
-    try:
-        response = client.request(method, url, **kwargs)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise ProviderError(f"{source} search request failed: {exc}") from exc
+    delays = iter(tuple(retry_delays)[:2])
+    while True:
+        try:
+            response = client.request(method, url, **kwargs)
+            response.raise_for_status()
+            break
+        except httpx.HTTPStatusError as caught:
+            error = caught
+            retryable = caught.response.status_code >= 500
+        except httpx.TransportError as caught:
+            error = caught
+            retryable = True
+        except httpx.HTTPError as caught:
+            error = caught
+            retryable = False
+
+        if retryable:
+            try:
+                delay = next(delays)
+            except StopIteration:
+                pass
+            else:
+                sleeper(delay)
+                continue
+        raise ProviderError(f"{source} search request failed: {error}") from error
 
     try:
         payload = response.json()

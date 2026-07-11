@@ -80,6 +80,17 @@ def test_kg_skips_missing_ids_and_malformed_items_but_keeps_valid_siblings():
     assert KugouProvider(client).search("有效", 10) == [Song("kg", "HASH", "有效", "歌手", "专辑")]
 
 
+def test_kg_truncates_results_when_upstream_ignores_limit():
+    def handler(request):
+        assert request.url.params["pagesize"] == "1"
+        return httpx.Response(
+            200,
+            json={"data": {"lists": [{"FileHash": "ONE"}, {"FileHash": "TWO"}]}},
+        )
+
+    assert [song.song_id for song in KugouProvider(client_for(handler)).search("歌", 1)] == ["ONE"]
+
+
 def test_kg_accepts_empty_result_list():
     client = client_for(lambda request: httpx.Response(200, json={"data": {"lists": []}}))
     assert KugouProvider(client).search("不存在", 10) == []

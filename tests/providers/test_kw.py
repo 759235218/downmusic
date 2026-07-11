@@ -86,6 +86,35 @@ def test_kw_skips_boolean_and_structured_ids():
     assert KuwoProvider(client).search("有效", 10) == [Song("kw", "7", "有效", "歌手", "专辑")]
 
 
+def test_kw_skips_non_decimal_ids_after_music_prefix_is_removed():
+    response = {
+        "abslist": [
+            {"MUSICRID": "MUSIC_ABC", "SONGNAME": "字母"},
+            {"MUSICRID": "OTHER_7", "SONGNAME": "其他前缀"},
+            {"MUSICRID": "MUSIC_7", "SONGNAME": "有效"},
+        ]
+    }
+    client = client_for(lambda request: httpx.Response(200, json=response))
+
+    assert KuwoProvider(client).search("有效", 10) == [Song("kw", "7", "有效", "", "")]
+
+
+def test_kw_truncates_results_when_upstream_ignores_limit():
+    def handler(request):
+        assert request.url.params["rn"] == "1"
+        return httpx.Response(
+            200,
+            json={
+                "abslist": [
+                    {"MUSICRID": "MUSIC_1", "SONGNAME": "一"},
+                    {"MUSICRID": "MUSIC_2", "SONGNAME": "二"},
+                ]
+            },
+        )
+
+    assert [song.song_id for song in KuwoProvider(client_for(handler)).search("歌", 1)] == ["1"]
+
+
 def test_kw_accepts_empty_result_list():
     client = client_for(lambda request: httpx.Response(200, json={"abslist": []}))
     assert KuwoProvider(client).search("不存在", 10) == []

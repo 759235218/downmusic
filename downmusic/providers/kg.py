@@ -21,6 +21,7 @@ class KugouProvider:
         self.client = client
 
     def search(self, query: str, limit: int) -> list[Song]:
+        requested_limit = clamp_limit(limit)
         payload = request_json(
             self.client,
             "GET",
@@ -29,7 +30,7 @@ class KugouProvider:
             params={
                 "keyword": query,
                 "page": 1,
-                "pagesize": clamp_limit(limit),
+                "pagesize": requested_limit,
                 "userid": -1,
                 "clientver": "",
                 "platform": "WebFilter",
@@ -55,4 +56,4 @@ class KugouProvider:
                     text(item.get("AlbumName")),
                 )
             )
-        return songs
+        return songs[:requested_limit]

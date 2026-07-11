@@ -21,12 +21,13 @@ class MiguProvider:
         self.client = client
 
     def search(self, query: str, limit: int) -> list[Song]:
+        requested_limit = clamp_limit(limit)
         payload = request_json(
             self.client,
             "GET",
             self.url,
             self.source,
-            params={"keyword": query, "pgc": 1, "rows": clamp_limit(limit), "type": 2},
+            params={"keyword": query, "pgc": 1, "rows": requested_limit, "type": 2},
             headers=public_headers("https://music.migu.cn/"),
         )
         songs = []
@@ -45,4 +46,4 @@ class MiguProvider:
                     text(item.get("albumName")),
                 )
             )
-        return songs
+        return songs[:requested_limit]

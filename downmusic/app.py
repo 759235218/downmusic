@@ -76,10 +76,13 @@ class MusicApplication:
         try:
             return self.downloader.download(song, media)
         except InvalidMediaError:
-            if media.quality != "320k":
+            if media.quality != self.config.preferred_quality:
                 raise
 
-        fallback = self.resolver.resolve(song, qualities=("128k",))
+        fallback = self.resolver.resolve(
+            song,
+            qualities=(self.config.fallback_quality,),
+        )
         return self.downloader.download(song, fallback)
 
     @staticmethod

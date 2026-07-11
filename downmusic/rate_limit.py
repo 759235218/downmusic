@@ -42,14 +42,17 @@ class SourceRateState:
         self._blocked.add(source)
         self._cooldown_deadlines.pop(source, None)
 
-    def is_available(self, source: str) -> bool:
-        if source in self._blocked:
-            return False
+    def is_blocked(self, source: str) -> bool:
+        return source in self._blocked
 
+    def is_in_cooldown(self, source: str) -> bool:
         deadline = self._cooldown_deadlines.get(source)
         if deadline is None:
-            return True
+            return False
         if deadline <= self._clock():
             del self._cooldown_deadlines[source]
-            return True
-        return False
+            return False
+        return True
+
+    def is_available(self, source: str) -> bool:
+        return not self.is_blocked(source) and not self.is_in_cooldown(source)

@@ -59,6 +59,29 @@ def test_wy_skips_missing_ids_and_malformed_items_but_keeps_valid_siblings():
     assert NeteaseProvider(client).search("有效", 10) == [Song("wy", "7", "有效", "歌手", "专辑")]
 
 
+def test_wy_skips_non_decimal_ids():
+    items = [
+        {"id": "MID", "name": "字母"},
+        {"id": "-1", "name": "负数"},
+        {"id": "7", "name": "有效"},
+    ]
+    client = client_for(lambda request: httpx.Response(200, json={"result": {"songs": items}}))
+
+    assert NeteaseProvider(client).search("有效", 10) == [Song("wy", "7", "有效", "", "")]
+
+
+def test_wy_truncates_results_when_upstream_ignores_limit():
+    def handler(request):
+        form = dict(httpx.QueryParams(request.content.decode()))
+        assert form["limit"] == "1"
+        return httpx.Response(
+            200,
+            json={"result": {"songs": [{"id": 1}, {"id": 2}]}},
+        )
+
+    assert [song.song_id for song in NeteaseProvider(client_for(handler)).search("歌", 1)] == ["1"]
+
+
 def test_wy_accepts_empty_result_list():
     client = client_for(lambda request: httpx.Response(200, json={"result": {"songs": []}}))
     assert NeteaseProvider(client).search("不存在", 10) == []

@@ -22,6 +22,7 @@ class QQProvider:
         self.client = client
 
     def search(self, query: str, limit: int) -> list[Song]:
+        requested_limit = clamp_limit(limit)
         payload = request_json(
             self.client,
             "POST",
@@ -35,7 +36,7 @@ class QQProvider:
                     "param": {
                         "query": query,
                         "page_num": 1,
-                        "num_per_page": clamp_limit(limit),
+                        "num_per_page": requested_limit,
                         "search_type": 0,
                     },
                 },
@@ -60,4 +61,4 @@ class QQProvider:
                     album_name,
                 )
             )
-        return songs
+        return songs[:requested_limit]

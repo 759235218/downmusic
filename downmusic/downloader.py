@@ -99,12 +99,17 @@ class Downloader:
     def download(self, song: Song, media: ResolvedMedia) -> DownloadResult:
         root = self._prepare_download_directory()
         url_extension = self._extension_from_url(media.url)
-        discovered = self._find_partial(root, song, preferred=url_extension)
+        discovered = self._find_partial(
+            root,
+            song,
+            media.quality,
+            preferred=url_extension,
+        )
         if discovered is not None:
             provisional_part = discovered
         else:
             provisional_part = (
-                self._partial_path(root, song, url_extension)
+                self._partial_path(root, song, media.quality, url_extension)
                 if url_extension is not None
                 else None
             )
@@ -146,7 +151,7 @@ class Downloader:
                 part = (
                     provisional_part
                     if append and provisional_part is not None
-                    else self._partial_path(root, song, extension)
+                    else self._partial_path(root, song, media.quality, extension)
                 )
                 self._assert_safe_child(root, part)
                 response_bytes = self._write_stream(
@@ -413,7 +418,12 @@ class Downloader:
             counter += 1
 
     def _find_partial(
-        self, root: Path, song: Song, *, preferred: str | None
+        self,
+        root: Path,
+        song: Song,
+        quality: str,
+        *,
+        preferred: str | None,
     ) -> Path | None:
         extensions = ([preferred] if preferred is not None else []) + [
             extension
@@ -421,16 +431,24 @@ class Downloader:
             if extension != preferred
         ]
         for extension in extensions:
-            part = self._partial_path(root, song, extension)
+            part = self._partial_path(root, song, quality, extension)
             if _io_path(part).exists():
                 self._assert_safe_child(root, part)
                 return part
         return None
 
-    def _partial_path(self, root: Path, song: Song, extension: str) -> Path:
-        raw_identity = f"{song.source}\0{song.song_id}"
+    def _partial_path(
+        self,
+        root: Path,
+        song: Song,
+        quality: str,
+        extension: str,
+    ) -> Path:
+        raw_identity = f"{song.source}\0{song.song_id}\0{quality}"
         digest = hashlib.sha256(raw_identity.encode("utf-8")).hexdigest()[:8]
-        label = sanitize_filename(f"{song.source}-{song.song_id}", max_length=48)
+        label = sanitize_filename(
+            f"{song.source}-{song.song_id}-{quality}", max_length=48
+        )
         identity = f"{label}-{digest}"
         stem = sanitize_filename(f"{song.artist} - {song.title}")
         part = root / self._bounded_name(
