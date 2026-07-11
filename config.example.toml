@@ -1,0 +1,11 @@
+source_priority = ["kw", "kg", "tx", "wy", "mg"]
+search_limit = 10
+preferred_quality = "320k"
+fallback_quality = "128k"
+download_dir = "downloads"
+request_interval_seconds = 3
+request_timeout_seconds = 15
+search_cache_minutes = 10
+
+# The HUIBQ_REQUEST_KEY environment variable takes precedence over this value.
+request_key = "share-v3"
