@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Iterator
@@ -94,21 +95,15 @@ class Downloader:
     def download(self, song: Song, media: ResolvedMedia) -> DownloadResult:
         root = self._prepare_download_directory()
         url_extension = self._extension_from_url(media.url)
-        provisional = (
-            self._select_destination(root, song, url_extension)
-            if url_extension is not None
-            else None
-        )
-        provisional_part = (
-            provisional.with_name(f"{provisional.name}.part")
-            if provisional is not None
-            else None
-        )
         discovered = self._find_partial(root, song, preferred=url_extension)
         if discovered is not None:
-            url_or_partial_extension, provisional, provisional_part = discovered
+            provisional_part = discovered
         else:
-            url_or_partial_extension = url_extension
+            provisional_part = (
+                self._partial_path(root, song, url_extension)
+                if url_extension is not None
+                else None
+            )
         resume_offset = self._resume_offset(provisional_part)
         request_headers = {"Accept-Encoding": "identity"}
         if resume_offset:
@@ -118,6 +113,9 @@ class Downloader:
             with self.client.stream(
                 "GET", media.url, headers=request_headers
             ) as response:
+                self._validate_content_encoding(
+                    response.headers.get("Content-Encoding", "")
+                )
                 append, expected_length = self._validate_response(
                     response, resume_offset
                 )
@@ -133,17 +131,16 @@ class Downloader:
                 signature, buffered_chunks = self._validate_signature(
                     existing_header, chunks
                 )
+                if append:
+                    buffered_chunks = self._validate_continuation(
+                        chunks, buffered_chunks
+                    )
                 extension = content_extension or url_extension or signature
-                destination = (
-                    provisional
-                    if provisional is not None
-                    and extension == url_or_partial_extension
-                    else self._select_destination(root, song, extension)
-                )
+                destination = self._select_destination(root, song, extension)
                 part = (
                     provisional_part
-                    if resume_offset and provisional_part is not None
-                    else destination.with_name(f"{destination.name}.part")
+                    if append and provisional_part is not None
+                    else self._partial_path(root, song, extension)
                 )
                 self._assert_safe_child(root, part)
                 response_bytes = self._write_stream(
@@ -185,6 +182,14 @@ class Downloader:
             return self.download_dir.resolve()
         except OSError as exc:
             raise DownloadError("Could not prepare download directory") from exc
+
+    @staticmethod
+    def _validate_content_encoding(content_encoding: str) -> None:
+        encoding = content_encoding.strip().lower()
+        if encoding and encoding != "identity":
+            raise InvalidMediaError(
+                f"Response used unsupported content encoding {encoding}"
+            )
 
     @staticmethod
     def _extension_from_content_type(content_type: str) -> str | None:
@@ -259,6 +264,30 @@ class Downloader:
         return signature, buffered
 
     @staticmethod
+    def _validate_continuation(
+        chunks: Iterator[bytes], buffered: list[bytes]
+    ) -> list[bytes]:
+        sample = b"".join(buffered)
+        normalized = sample.lstrip()
+        if normalized.startswith(b"\xef\xbb\xbf"):
+            normalized = normalized[3:].lstrip()
+        while not normalized:
+            try:
+                chunk = next(chunks)
+            except StopIteration:
+                raise InvalidMediaError("Media response was empty") from None
+            if not chunk:
+                continue
+            buffered.append(chunk)
+            sample += chunk
+            normalized = sample.lstrip()
+            if normalized.startswith(b"\xef\xbb\xbf"):
+                normalized = normalized[3:].lstrip()
+        if normalized[:1] in {b"{", b"[", b"<"}:
+            raise InvalidMediaError("Partial response contained a text error page")
+        return buffered
+
+    @staticmethod
     def _write_stream(
         part: Path,
         chunks: Iterator[bytes],
@@ -324,19 +353,30 @@ class Downloader:
 
     def _find_partial(
         self, root: Path, song: Song, *, preferred: str | None
-    ) -> tuple[str, Path, Path] | None:
+    ) -> Path | None:
         extensions = ([preferred] if preferred is not None else []) + [
             extension
             for extension in _SUPPORTED_EXTENSIONS
             if extension != preferred
         ]
         for extension in extensions:
-            destination = self._select_destination(root, song, extension)
-            part = destination.with_name(f"{destination.name}.part")
+            part = self._partial_path(root, song, extension)
             if _io_path(part).exists():
                 self._assert_safe_child(root, part)
-                return extension, destination, part
+                return part
         return None
+
+    def _partial_path(self, root: Path, song: Song, extension: str) -> Path:
+        raw_identity = f"{song.source}\0{song.song_id}"
+        digest = hashlib.sha256(raw_identity.encode("utf-8")).hexdigest()[:8]
+        label = sanitize_filename(f"{song.source}-{song.song_id}", max_length=48)
+        identity = f"{label}-{digest}"
+        stem = sanitize_filename(f"{song.artist} - {song.title}")
+        part = root / self._bounded_name(
+            stem, extension, tag=identity, trailer=".part"
+        )
+        self._assert_safe_child(root, part)
+        return part
 
     @staticmethod
     def _bounded_name(
@@ -345,14 +385,17 @@ class Downloader:
         *,
         tag: str | None = None,
         counter: int | None = None,
+        trailer: str = "",
     ) -> str:
         suffix = f" [{tag}]" if tag is not None else ""
         if counter is not None:
             suffix += f" ({counter})"
         dotted_extension = f".{extension}"
-        available = _MAX_FILENAME_LENGTH - len(suffix) - len(dotted_extension)
+        available = (
+            _MAX_FILENAME_LENGTH - len(suffix) - len(dotted_extension) - len(trailer)
+        )
         bounded_stem = stem[: max(1, available)].rstrip(" .") or "_"
-        return f"{bounded_stem}{suffix}{dotted_extension}"
+        return f"{bounded_stem}{suffix}{dotted_extension}{trailer}"
 
     @staticmethod
     def _assert_safe_child(root: Path, path: Path) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Iterable, Iterator
 from pathlib import Path
@@ -31,6 +32,16 @@ class ChunkStream(httpx.SyncByteStream):
             if isinstance(chunk, Exception):
                 raise chunk
             yield chunk
+
+
+def identity_part_path(tmp_path: Path, song: Song, extension: str) -> Path:
+    raw_identity = f"{song.source}\0{song.song_id}"
+    digest = hashlib.sha256(raw_identity.encode("utf-8")).hexdigest()[:8]
+    identity = sanitize_filename(f"{song.source}-{song.song_id}", max_length=48)
+    stem = sanitize_filename(f"{song.artist} - {song.title}")
+    suffix = f" [{identity}-{digest}].{extension}.part"
+    stem = stem[: 180 - len(suffix)].rstrip(" .") or "_"
+    return tmp_path / f"{stem}{suffix}"
 
 
 def downloader_with_response(
@@ -169,7 +180,7 @@ def test_song_metadata_cannot_escape_download_directory(tmp_path):
 def test_downloader_resumes_partial_file(tmp_path):
     partial = b"ID3partial"
     rest = b"-rest"
-    part = tmp_path / "Artist - Title.mp3.part"
+    part = identity_part_path(tmp_path, SONG, "mp3")
     part.write_bytes(partial)
     requests: list[httpx.Request] = []
 
@@ -213,7 +224,7 @@ def test_downloader_finds_partial_file_named_from_actual_media_type(tmp_path, ur
     with pytest.raises(DownloadError):
         Downloader(tmp_path, client=first_client).download(SONG, media)
 
-    part = tmp_path / "Artist - Title.flac.part"
+    part = identity_part_path(tmp_path, SONG, "flac")
     assert part.read_bytes() == partial
     requests: list[httpx.Request] = []
 
@@ -238,7 +249,7 @@ def test_downloader_finds_partial_file_named_from_actual_media_type(tmp_path, ur
 
 
 def test_server_ignoring_range_safely_restarts_download(tmp_path):
-    part = tmp_path / "Artist - Title.mp3.part"
+    part = identity_part_path(tmp_path, SONG, "mp3")
     part.write_bytes(b"ID3stale")
     downloader, requests = downloader_with_response(tmp_path, b"ID3fresh")
 
@@ -252,7 +263,7 @@ def test_server_ignoring_range_safely_restarts_download(tmp_path):
 
 def test_server_ignoring_range_must_validate_the_restarted_body(tmp_path):
     partial = b"ID3still-valid"
-    part = tmp_path / "Artist - Title.mp3.part"
+    part = identity_part_path(tmp_path, SONG, "mp3")
     part.write_bytes(partial)
     downloader, _ = downloader_with_response(
         tmp_path, b"<html>expired</html>", content_type="audio/mpeg"
@@ -279,7 +290,7 @@ def test_invalid_resume_response_preserves_partial_file(
     tmp_path, status_code, content_range
 ):
     partial = b"ID3partial"
-    part = tmp_path / "Artist - Title.mp3.part"
+    part = identity_part_path(tmp_path, SONG, "mp3")
     part.write_bytes(partial)
     downloader, _ = downloader_with_response(
         tmp_path,
@@ -316,7 +327,7 @@ def test_stream_interruption_preserves_valid_partial_file(tmp_path):
     with pytest.raises(DownloadError) as exc_info:
         Downloader(tmp_path, client=client).download(SONG, MEDIA)
 
-    part = tmp_path / "Artist - Title.mp3.part"
+    part = identity_part_path(tmp_path, SONG, "mp3")
     assert part.read_bytes() == b"ID3partial"
     assert isinstance(exc_info.value.__cause__, httpx.HTTPError)
 
@@ -338,7 +349,7 @@ def test_success_fsyncs_and_replaces_partial_file_atomically(tmp_path, monkeypat
 
     assert fsynced
     assert replacements == [
-        (tmp_path / "Artist - Title.mp3.part", tmp_path / "Artist - Title.mp3")
+        (identity_part_path(tmp_path, SONG, "mp3"), tmp_path / "Artist - Title.mp3")
     ]
     assert result.path.read_bytes() == b"ID3audio"
 
@@ -353,3 +364,176 @@ def test_existing_file_is_not_overwritten_and_suffix_is_stable(tmp_path):
     assert result.path.name == "Artist - Title [kw-123].mp3"
     assert existing.read_bytes() == b"old"
     assert result.path.read_bytes() == b"ID3audio"
+
+
+def test_same_title_different_song_identity_does_not_reuse_partial(tmp_path):
+    song_b = Song("kw", "456", SONG.title, SONG.artist, SONG.album)
+
+    def interrupt(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "audio/mpeg"},
+            stream=ChunkStream([b"ID3song-a", httpx.ReadError("interrupted")]),
+        )
+
+    first_client = httpx.Client(transport=httpx.MockTransport(interrupt))
+    with pytest.raises(DownloadError):
+        Downloader(tmp_path, client=first_client).download(SONG, MEDIA)
+
+    song_a_part = identity_part_path(tmp_path, SONG, "mp3")
+    assert song_a_part.read_bytes() == b"ID3song-a"
+    requests: list[httpx.Request] = []
+
+    def complete_b(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "audio/mpeg"},
+            content=b"ID3song-b",
+        )
+
+    second_client = httpx.Client(transport=httpx.MockTransport(complete_b))
+    result = Downloader(tmp_path, client=second_client).download(song_b, MEDIA)
+
+    assert "Range" not in requests[0].headers
+    assert result.path.read_bytes() == b"ID3song-b"
+    assert song_a_part.read_bytes() == b"ID3song-a"
+
+
+def test_identity_partial_is_found_after_base_completed_file_is_removed(tmp_path):
+    completed = tmp_path / "Artist - Title.mp3"
+    completed.write_bytes(b"old")
+
+    def interrupt(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "audio/mpeg"},
+            stream=ChunkStream([b"ID3partial", httpx.ReadError("interrupted")]),
+        )
+
+    first_client = httpx.Client(transport=httpx.MockTransport(interrupt))
+    with pytest.raises(DownloadError):
+        Downloader(tmp_path, client=first_client).download(SONG, MEDIA)
+
+    part = identity_part_path(tmp_path, SONG, "mp3")
+    assert part.read_bytes() == b"ID3partial"
+    completed.unlink()
+    requests: list[httpx.Request] = []
+
+    def resume(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Type": "audio/mpeg",
+                "Content-Range": "bytes 10-14/15",
+            },
+            content=b"-rest",
+        )
+
+    second_client = httpx.Client(transport=httpx.MockTransport(resume))
+    result = Downloader(tmp_path, client=second_client).download(SONG, MEDIA)
+
+    assert requests[0].headers["Range"] == "bytes=10-"
+    assert result.path.name == "Artist - Title.mp3"
+    assert result.path.read_bytes() == b"ID3partial-rest"
+
+
+def test_downloader_rejects_encoded_new_response_before_writing(tmp_path):
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Type": "audio/mpeg",
+                "Content-Encoding": "gzip",
+            },
+            stream=ChunkStream([b"ID3audio"]),
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+
+    with pytest.raises(InvalidMediaError):
+        Downloader(tmp_path, client=client).download(SONG, MEDIA)
+
+    assert not list(tmp_path.iterdir())
+
+
+def test_downloader_rejects_encoded_resume_response_and_preserves_partial(tmp_path):
+    partial = b"ID3partial"
+    part = identity_part_path(tmp_path, SONG, "mp3")
+    part.write_bytes(partial)
+    downloader, _ = downloader_with_response(
+        tmp_path,
+        b"-rest",
+        status_code=206,
+        headers={
+            "Content-Encoding": "br",
+            "Content-Range": "bytes 10-14/15",
+        },
+    )
+
+    with pytest.raises(InvalidMediaError):
+        downloader.download(SONG, MEDIA)
+
+    assert part.read_bytes() == partial
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b'{"error":"expired"}',
+        b'\xef\xbb\xbf  {"error":"expired"}',
+        b"  <html>expired</html>",
+        b"<?xml version='1.0'?><error />",
+    ],
+)
+def test_resume_rejects_disguised_error_page_without_changing_partial(
+    tmp_path, payload
+):
+    partial = b"ID3partial"
+    part = identity_part_path(tmp_path, SONG, "mp3")
+    part.write_bytes(partial)
+    end = len(partial) + len(payload) - 1
+    downloader, _ = downloader_with_response(
+        tmp_path,
+        payload,
+        status_code=206,
+        headers={"Content-Range": f"bytes {len(partial)}-{end}/{end + 1}"},
+    )
+
+    with pytest.raises(InvalidMediaError):
+        downloader.download(SONG, MEDIA)
+
+    assert part.read_bytes() == partial
+
+
+def test_symlink_partial_is_rejected_without_requesting_media(tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.part"
+    outside.write_bytes(b"ID3outside")
+    part = identity_part_path(tmp_path, SONG, "mp3")
+    part.symlink_to(outside)
+
+    def fail_request(_request: httpx.Request) -> httpx.Response:
+        pytest.fail("unsafe partial must be rejected before the HTTP request")
+
+    client = httpx.Client(transport=httpx.MockTransport(fail_request))
+    try:
+        with pytest.raises(DownloadError):
+            Downloader(tmp_path, client=client).download(SONG, MEDIA)
+    finally:
+        part.unlink(missing_ok=True)
+        outside.unlink(missing_ok=True)
+
+
+def test_multiple_completed_collisions_use_incrementing_suffix(tmp_path):
+    base = tmp_path / "Artist - Title.mp3"
+    tagged = tmp_path / "Artist - Title [kw-123].mp3"
+    base.write_bytes(b"base")
+    tagged.write_bytes(b"tagged")
+    downloader, _ = downloader_with_response(tmp_path)
+
+    result = downloader.download(SONG, MEDIA)
+
+    assert result.path.name == "Artist - Title [kw-123] (2).mp3"
+    assert base.read_bytes() == b"base"
+    assert tagged.read_bytes() == b"tagged"
