@@ -91,3 +91,34 @@ def test_invalid_file_value_type_raises_config_error(tmp_path):
 def test_direct_config_construction_wraps_invalid_types(values):
     with pytest.raises(ConfigError):
         AppConfig(**values)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "request_interval_seconds",
+        "request_timeout_seconds",
+        "search_cache_minutes",
+    ],
+)
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_direct_config_rejects_non_finite_numeric_values(field, value):
+    with pytest.raises(ConfigError, match=field):
+        AppConfig(**{field: value})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "request_interval_seconds",
+        "request_timeout_seconds",
+        "search_cache_minutes",
+    ],
+)
+@pytest.mark.parametrize("toml_value", ["nan", "inf", "-inf"])
+def test_toml_config_rejects_non_finite_numeric_values(tmp_path, field, toml_value):
+    path = tmp_path / "config.toml"
+    path.write_text(f"{field} = {toml_value}\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match=field):
+        load_config(path, env={})

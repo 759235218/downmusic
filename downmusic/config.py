@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import os
 import tomllib
 from collections.abc import Mapping
@@ -49,18 +50,22 @@ class AppConfig:
             if (
                 isinstance(request_interval, bool)
                 or not isinstance(request_interval, (int, float))
+                or not math.isfinite(request_interval)
                 or request_interval < 3
             ):
-                raise ConfigError("request_interval_seconds must be at least 3")
+                raise ConfigError(
+                    "request_interval_seconds must be finite and at least 3"
+                )
 
             for name in ("request_timeout_seconds", "search_cache_minutes"):
                 value = getattr(self, name)
                 if (
                     isinstance(value, bool)
                     or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
                     or value <= 0
                 ):
-                    raise ConfigError(f"{name} must be a positive number")
+                    raise ConfigError(f"{name} must be a finite positive number")
 
             for name in ("preferred_quality", "fallback_quality"):
                 value = getattr(self, name)
@@ -73,7 +78,7 @@ class AppConfig:
                 raise ConfigError("request_key must not be empty")
         except ConfigError:
             raise
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ConfigError(f"invalid configuration: {exc}") from exc
 
 
