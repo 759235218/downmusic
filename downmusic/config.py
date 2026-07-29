@@ -16,7 +16,7 @@ SUPPORTED_QUALITIES = frozenset({"128k", "320k", "flac"})
 
 @dataclass(frozen=True)
 class AppConfig:
-    source_priority: tuple[str, ...] = ("kw", "kg", "tx", "wy", "mg")
+    source_priority: tuple[str, ...] = ("tx", "kw", "kg", "wy", "mg")
     search_limit: int = 10
     preferred_quality: str = "320k"
     fallback_quality: str = "128k"

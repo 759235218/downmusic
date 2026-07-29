@@ -16,7 +16,7 @@ from downmusic.providers.base import (
 
 class QQProvider:
     source = "tx"
-    url = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+    url = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp"
 
     def __init__(self, client: httpx.Client) -> None:
         self.client = client
@@ -25,40 +25,31 @@ class QQProvider:
         requested_limit = clamp_limit(limit)
         payload = request_json(
             self.client,
-            "POST",
+            "GET",
             self.url,
             self.source,
-            json={
-                "comm": {"ct": "24", "cv": "0"},
-                "req_1": {
-                    "module": "music.search.SearchCgiService",
-                    "method": "DoSearchForQQMusicDesktop",
-                    "param": {
-                        "query": query,
-                        "page_num": 1,
-                        "num_per_page": requested_limit,
-                        "search_type": 0,
-                    },
-                },
+            params={
+                "w": query,
+                "p": 1,
+                "n": requested_limit,
+                "format": "json",
             },
             headers=public_headers("https://y.qq.com/"),
         )
         songs = []
-        for item in response_list(payload, self.source, "req_1", "data", "body", "song", "list"):
+        for item in response_list(payload, self.source, "data", "song", "list"):
             if not isinstance(item, dict):
                 continue
-            identifier = song_id(item.get("mid"))
+            identifier = song_id(item.get("songmid"))
             if not identifier:
                 continue
-            album = item.get("album")
-            album_name = text(album.get("name")) if isinstance(album, dict) else text(album)
             songs.append(
                 Song(
                     self.source,
                     identifier,
-                    text(item.get("title")),
+                    text(item.get("songname")),
                     joined_names(item.get("singer")),
-                    album_name,
+                    text(item.get("albumname")),
                 )
             )
         return songs[:requested_limit]

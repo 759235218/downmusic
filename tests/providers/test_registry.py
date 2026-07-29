@@ -13,7 +13,7 @@ def test_registry_builds_all_providers_in_default_order():
 
     providers = build_providers(client)
 
-    assert list(providers) == ["kw", "kg", "tx", "wy", "mg"]
+    assert list(providers) == ["tx", "kw", "kg", "wy", "mg"]
     assert isinstance(providers["kw"], KuwoProvider)
     assert isinstance(providers["kg"], KugouProvider)
     assert isinstance(providers["tx"], QQProvider)

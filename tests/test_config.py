@@ -6,7 +6,7 @@ from downmusic.errors import ConfigError
 
 def test_default_config_has_conservative_provider_order(tmp_path):
     config = load_config(tmp_path / "missing.toml", env={})
-    assert config.source_priority == ("kw", "kg", "tx", "wy", "mg")
+    assert config.source_priority == ("tx", "kw", "kg", "wy", "mg")
     assert config.preferred_quality == "320k"
     assert config.fallback_quality == "128k"
     assert config.request_interval_seconds == 3

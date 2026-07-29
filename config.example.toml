@@ -1,4 +1,4 @@
-source_priority = ["kw", "kg", "tx", "wy", "mg"]
+source_priority = ["tx", "kw", "kg", "wy", "mg"]
 search_limit = 10
 preferred_quality = "320k"
 fallback_quality = "128k"

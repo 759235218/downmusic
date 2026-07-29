@@ -12,9 +12,9 @@ from downmusic.providers.wy import NeteaseProvider
 
 def build_providers(client: httpx.Client) -> dict[str, SearchProvider]:
     return {
+        "tx": QQProvider(client),
         "kw": KuwoProvider(client),
         "kg": KugouProvider(client),
-        "tx": QQProvider(client),
         "wy": NeteaseProvider(client),
         "mg": MiguProvider(client),
     }
